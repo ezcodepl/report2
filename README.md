@@ -1,11 +1,14 @@
 # Raporty 2.0 - dashboard SOC Logsign z MySQL
 
-Raporty 2.0 to kontenerowa aplikacja PHP/Nginx/MySQL do importowania raportów HTML z systemu Logsign, ich archiwizacji oraz zapisu znormalizowanych danych do bazy MySQL. Warstwa wizualna dashboardów raportów została zachowana w stylu wersji 1.x, natomiast statystyki zostały rozbudowane o odczyt z MySQL, dodatkowe zestawienia TOP oraz przyciski **Pokaż pozostałe** przy tabelach.
+Raporty 2.0 to kontenerowa aplikacja PHP/Nginx/MySQL do importowania raportów HTML z systemu Logsign, ich archiwizacji, automatycznego pobierania ze skrzynek pocztowych (IMAP + Webmail 2FA/TOTP) oraz zapisu znormalizowanych danych do bazy MySQL. Warstwa wizualna dashboardów raportów została zachowana w stylu wersji 1.x, natomiast statystyki zostały rozbudowane o odczyt z MySQL, dodatkowe zestawienia TOP oraz przyciski **Pokaż pozostałe** przy tabelach.
 
 ## Najważniejsze zmiany w wersji 2.0
 
 - zapis importowanych raportów do MySQL,
-- zachowanie plików HTML w katalogu `src/dane/YYYY-MM-DD/` jako archiwum,
+- automatyczne pobieranie raportów ze skrzynek pocztowych przez IMAP oraz harmonogram `src/cron_fetch.php`,
+- obsługa uwierzytelniania 2FA/MFA, generatora kodów czasowych TOTP (Base32) oraz mechanizm odblokowania publicznego IP serwera przez Webmail (Roundcube) z wskaźnikiem statusu na górnym pasku,
+- strumieniowy podgląd postępu pobierania wiadomości na żywo (NDJSON) przez `src/mail_api.php`,
+- zachowanie plików HTML w katalogu `src/dane/YYYY-MM-DD/` jako archiwum (w tym obsługa zagnieżdżonych archiwów ZIP-w-ZIP),
 - konfiguracja połączenia z bazą przez plik `.env`,
 - automatyczne tworzenie schematu bazy przy starcie/importach,
 - rozbudowany panel `stats.php` oparty o MySQL,
@@ -17,12 +20,12 @@ Raporty 2.0 to kontenerowa aplikacja PHP/Nginx/MySQL do importowania raportów H
 ## Architektura
 
 ```text
-ZIP z raportami Logsign
+ZIP z raportami Logsign / Skrzynka IMAP (+ Webmail 2FA / cron_fetch.php)
         |
         v
-src/upload.php
+src/upload.php / src/mail_api.php / src/cron_fetch.php
         |
-        +-- zapis HTML do src/dane/YYYY-MM-DD/
+        +-- zapis HTML do src/dane/YYYY-MM-DD/ (w tym zagnieżdżone ZIP)
         |
         +-- parser PHP według typu raportu
         |
@@ -32,6 +35,8 @@ MySQL: reports + report_events + import_logs
         +-- index.php: obecny widok raportów z archiwum HTML
         |
         +-- stats.php: nowe statystyki z MySQL
+        |
+        +-- settings.php: konfiguracja IMAP, 2FA/TOTP, harmonogram i status Webmail 2FA
 ```
 
 Aplikacja działa w modelu hybrydowym: HTML-e zostają na dysku, natomiast dane analityczne trafiają do MySQL. Dzięki temu obecne widoki pozostają kompatybilne, a statystyki są szybsze i bardziej rozbudowane.
@@ -44,7 +49,7 @@ Aplikacja działa w modelu hybrydowym: HTML-e zostają na dysku, natomiast dane 
 
 ## Uruchomienie
 
-1. Rozpakuj paczkę projektu.
+1. Rozpakuj lub sklonuj paczkę projektu.
 2. Wejdź do katalogu projektu:
 
 ```bash
@@ -67,6 +72,12 @@ http://localhost:8094
 
 ```text
 http://localhost:8094/stats.php
+```
+
+6. Panel ustawień IMAP, 2FA i harmonogramu:
+
+```text
+http://localhost:8094/settings.php
 ```
 
 ## Konfiguracja `.env`
@@ -112,7 +123,7 @@ Projekt używa następujących kontenerów:
 
 ```text
 raport2-web    - Nginx, port aplikacji 8094
-raport2-app    - PHP-FPM 8.4 z rozszerzeniami ZIP i PDO MySQL
+raport2-app    - PHP-FPM 8.4 z rozszerzeniami ZIP, cURL, OpenSSL, IMAP/Sockets oraz PDO MySQL
 raport2-db     - MySQL 8.0, port zewnętrzny 3309
 ```
 
@@ -121,8 +132,11 @@ raport2-db     - MySQL 8.0, port zewnętrzny 3309
 ```text
 raporty-2.0/
 ├── .env
+├── .gitignore
 ├── docker-compose.yml
 ├── Dockerfile
+├── README.md
+├── dokumentacja.pdf
 ├── nginx.conf
 ├── upload.ini
 ├── database/
@@ -131,19 +145,43 @@ raporty-2.0/
     ├── index.php
     ├── upload.php
     ├── stats.php
+    ├── settings.php
+    ├── mail_api.php
+    ├── cron_fetch.php
     ├── config/
     │   └── database.php
     ├── db/
     │   ├── importer.php
     │   └── schema.sql
+    ├── mail/
+    │   ├── ImapFetcherService.php
+    │   ├── TotpService.php
+    │   ├── WebmailAuthService.php
+    │   └── ZipReportProcessor.php
     ├── parsers/
-    │   └── parsery raportów Logsign
+    │   ├── parser.php
+    │   ├── parser_host_logowanie.php
+    │   ├── parser_odrzuconych_polaczen_wew.php
+    │   ├── parser_odrzucownych_polaczen_zew.php
+    │   ├── parser_polaczen_niestandardowe_porty.php
+    │   ├── parser_skanowanie.php
+    │   ├── parser_skanowanie_wew.php
+    │   ├── parser_skanowanie_zew.php
+    │   └── parser_uzytkownicy_bledne_logowanie.php
     ├── inc/
-    │   └── widoki dashboardów
+    │   ├── view_host_logowanie.php
+    │   ├── view_niestandardowe_porty.php
+    │   ├── view_polaczenia_host_wew.php
+    │   ├── view_polaczenia_host_zew.php
+    │   ├── view_skanowanie_port_host_wew.php
+    │   ├── view_skanowanie_port_host_zew.php
+    │   ├── view_transfer.php
+    │   ├── view_uzytkownicy_logowanie.php
+    │   └── webmail_modal_and_sync_ui.php
     ├── dane/
-    │   └── archiwum raportów HTML
+    │   └── archiwum raportów HTML (YYYY-MM-DD/)
     └── temp/
-        └── katalog roboczy uploadu
+        └── katalog roboczy uploadu i rozpakowywania załączników
 ```
 
 ## Schemat bazy danych
@@ -186,32 +224,32 @@ Obsługiwane pola obejmują m.in.:
 
 ### `import_logs`
 
-Tabela pomocnicza na logi importów i błędów.
+Tabela pomocnicza na logi importów i błędów (zarówno z ręcznego uploadu, jak i pobierania IMAP).
 
 ## Obsługiwane raporty
 
 Aplikacja zachowuje obsługę parserów z wersji 1.x:
 
-- transfer hostów,
-- hosty wewnętrzne skanujące porty,
-- hosty zewnętrzne skanujące porty,
-- błędne logowania według hostów,
-- błędne logowania według użytkowników,
-- odrzucone połączenia z hostów wewnętrznych,
-- odrzucone połączenia z hostów zewnętrznych,
-- połączenia wychodzące na niestandardowe porty.
+- transfer hostów (`parser.php`),
+- hosty wewnętrzne skanujące porty (`parser_skanowanie_wew.php`),
+- hosty zewnętrzne skanujące porty (`parser_skanowanie_zew.php`),
+- błędne logowania według hostów (`parser_host_logowanie.php`),
+- błędne logowania według użytkowników (`parser_uzytkownicy_bledne_logowanie.php`),
+- odrzucone połączenia z hostów wewnętrznych (`parser_odrzuconych_polaczen_wew.php`),
+- odrzucone połączenia z hostów zewnętrznych (`parser_odrzucownych_polaczen_zew.php`),
+- połączenia wychodzące na niestandardowe porty (`parser_polaczen_niestandardowe_porty.php`).
 
 ## Przepływ importu
 
-1. Użytkownik wgrywa ZIP przez dashboard.
-2. `upload.php` rozpakowuje paczkę, również ZIP-y zagnieżdżone.
+1. Użytkownik wgrywa ZIP przez dashboard (`upload.php`) lub uruchamia pobieranie ze skrzynki IMAP (`mail_api.php` / `cron_fetch.php`).
+2. `upload.php` lub `ZipReportProcessor.php` rozpakowuje paczkę, również archiwa zagnieżdżone (ZIP-w-ZIP).
 3. Pliki HTML trafiają do `src/dane/YYYY-MM-DD/`.
 4. Importer wylicza checksum SHA-256.
 5. Jeżeli raport nie istnieje w bazie, tworzony jest rekord w `reports`.
 6. Wykrywany jest typ raportu.
 7. Uruchamiany jest odpowiedni parser.
 8. Wynik parsera jest zapisywany do `report_events`.
-9. Panel statystyk korzysta już z MySQL.
+9. Panel statystyk i widoki dashboardu korzystają z zapisanych danych.
 
 ## Statystyki 2.0
 
@@ -241,6 +279,21 @@ Nowy panel `stats.php` pokazuje:
 
 Przy tabelach z większą liczbą wyników dostępny jest przycisk **Pokaż pozostałe**.
 
+## Moduł Ustawienia, Pobieranie poczty IMAP oraz Webmail 2FA
+
+- **Zakładka `Ustawienia` (`src/settings.php`)**:
+  - Konfiguracja kont pocztowych IMAP (host, port, szyfrowanie SSL/STARTTLS, folder `INBOX`, filtr nieprzeczytanych wiadomości `UNSEEN` oraz oznaczanie przetworzonych wiadomości flagą `\Seen`).
+  - Konfiguracja połączenia z Webmailem oraz parametrów uwierzytelniania wieloskładnikowego **MFA / 2FA**.
+- **Autoryzacja Webmail 2FA (`src/mail/WebmailAuthService.php`, `src/inc/webmail_modal_and_sync_ui.php`)**:
+  - **Webmail 2FA (Roundcube)** — przycisk na górnym pasku aplikacji (`Dashboard`, `Statystyki`, `Ustawienia`) otwiera 3-etapowe okno logowania do Webmaila, odblokowując publiczny adres IP serwera dla połączeń IMAP na 24 godziny.
+  - **Wskaźnik statusu na górnym pasku**: przycisk **Webmail 2FA** świeci na **szklany zielony**, gdy autoryzacja jest aktywna (`< 24h` dla bieżącego publicznego IP serwera), a po upływie 24 godzin lub zmianie adresu IP zmienia kolor na **czerwony**.
+  - **Automatyczny generator TOTP (`src/mail/TotpService.php`)**: generowanie kodów czasowych TOTP na podstawie sekretu Base32 oraz obsługa jednorazowego kodu ważnego przez 24 godziny.
+- **Pobieranie poczty i przetwarzanie załączników (`src/mail/ImapFetcherService.php`, `src/mail/ZipReportProcessor.php`, `src/mail_api.php`)**:
+  - **Przycisk `Pobierz wiadomości`** na górnym pasku uruchamia natychmiastowe pobieranie z paskiem postępu na żywo w formacie strumieniowym (`NDJSON`).
+  - Obsługa wieloczęściowych wiadomości MIME, dekodowania nagłówków RFC 2231/2047 oraz rekurencyjnego rozpakowywania załączników `.zip` (w tym zagnieżdżonych ZIP-w-ZIP) i bezpośrednich załączników `.html`.
+- **Harmonogram automatycznego pobierania (`src/cron_fetch.php`)**:
+  - Cykliczne sprawdzanie skonfigurowanych skrzynek w kontenerze `raport2-app`, automatyczne rozpakowywanie załączników, zapisywanie raportów HTML w `src/dane/RRRR-MM-DD/` oraz importowanie ich do bazy MySQL.
+
 ## Komendy administracyjne
 
 Status kontenerów:
@@ -259,6 +312,30 @@ Logi bazy:
 
 ```bash
 docker compose logs db
+```
+
+Ręczne uruchomienie pobierania wiadomości z IMAP w kontenerze:
+
+```bash
+docker exec raport2-app php /var/www/html/cron_fetch.php
+```
+
+Sprawdzenie konfiguracji certyfikatów CA w PHP/cURL:
+
+```bash
+docker exec raport2-app php -i | grep -E "curl.cainfo|openssl.cafile"
+```
+
+Aktualizacja bundla certyfikatów CA (np. dla pośrednich certyfikatów cyber_Folks / Certum) w kontenerze `raport2-app`:
+
+```bash
+docker exec -u 0 raport2-app sh -c '
+if command -v apk >/dev/null 2>&1; then
+  apk add --no-cache ca-certificates && update-ca-certificates
+elif command -v apt-get >/dev/null 2>&1; then
+  apt-get update && apt-get install -y --no-install-recommends ca-certificates && update-ca-certificates
+fi
+' && docker restart raport2-app
 ```
 
 Wejście do MySQL z kontenera:
@@ -289,16 +366,17 @@ docker compose down -v
 
 ## Bezpieczeństwo
 
-- Produkcyjnie należy zmienić hasła w `.env`.
+- Produkcyjnie należy zmienić hasła w `.env` oraz nie wypychać wrażliwych haseł ani sekretów TOTP do publicznego repozytorium Git.
 - Katalog `src/dane/` zawiera importowane raporty i może zawierać dane wrażliwe.
 - Katalog `src/temp/` jest roboczy i powinien być czyszczony po imporcie.
 - W środowisku produkcyjnym warto dodać autoryzację użytkowników, HTTPS oraz ograniczenie dostępu do panelu.
+- W przypadku serwerów pocztowych korzystających z certyfikatów pośrednich (np. cyber_Folks / Certum) kontener `raport2-app` wymaga aktualnego magazynu `ca-certificates` oraz jawnego wskazania `openssl.cafile` i `curl.cainfo` w konfiguracji PHP.
 
 ## Uwagi developerskie
 
 - Obecne widoki dashboardów w `src/inc/` zostały zachowane wizualnie.
 - `index.php` nadal potrafi czytać raporty z archiwum HTML.
-- `stats.php` jest już oparty o MySQL.
+- `stats.php` jest oparty o MySQL.
 - Importer nie blokuje archiwizacji pliku, gdy zapis do MySQL zwróci błąd - błąd trafia do logów.
 - Duplikaty raportów są wykrywane po checksum SHA-256.
 
@@ -316,7 +394,7 @@ docker compose up -d --build
 http://localhost:8094
 ```
 
-3. Wgraj ZIP z raportami HTML.
+3. Wgraj ZIP z raportami HTML lub skonfiguruj IMAP oraz Webmail 2FA w `http://localhost:8094/settings.php` i użyj przycisku **Pobierz wiadomości**.
 4. Otwórz:
 
 ```text
@@ -328,15 +406,3 @@ http://localhost:8094/stats.php
 ```bash
 docker exec -it raport2-db mysql -uraport_user -praport_pass raporty_db -e "SELECT COUNT(*) FROM reports; SELECT COUNT(*) FROM report_events;"
 ```
-
-
-## Moduł Ustawienia, Pobieranie poczty IMAP oraz Webmail 2FA (Aktualizacja)
-
-- **Zakładka `Ustawienia` (`src/settings.php`)**:
-  - Konfiguracja kont pocztowych IMAP (host, port, SSL/STARTTLS, folder `INBOX`, filtr nieprzeczytanych wiadomości `UNSEEN` oraz oznaczanie jako przeczytane `\Seen`).
-  - Obsługa uwierzytelniania wieloskładnikowego **MFA / 2FA**:
-    - **Webmail 2FA (Roundcube)** — przycisk na górnym pasku aplikacji (`Dashboard`, `Statystyki`, `Ustawienia`) otwiera 3-etapowe okno logowania do Webmaila, odblokowując publiczny adres IP serwera dla połączeń IMAP na 24 godziny.
-    - **Wskaźnik statusu na górnym pasku**: przycisk **Webmail 2FA** świeci na **szklany zielony**, gdy autoryzacja jest aktywna (< 24h dla bieżącego IP serwera), a po upływie 24 godzin lub zmianie IP zmienia kolor na **czerwony**.
-    - **Automatyczny generator TOTP (Base32)** oraz **jednorazowy kod 24h**.
-  - **Harmonogram automatycznego pobierania (`src/cron_fetch.php`)**: cykliczne sprawdzanie skrzynek w kontenerze `raport2-app`, automatyczne rozpakowywanie załączników `.zip` (w tym zagnieżdżonych ZIP-w-ZIP), zapisywanie raportów HTML w `src/dane/RRRR-MM-DD/` oraz importowanie ich do bazy MySQL.
-  - **Przycisk `Pobierz wiadomości`** na górnym pasku uruchamia natychmiastowe pobieranie z paskiem postępu na żywo (NDJSON).
